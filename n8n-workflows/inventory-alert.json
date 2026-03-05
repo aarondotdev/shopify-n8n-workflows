@@ -1,0 +1,110 @@
+{
+  "name": "Shopify Inventory Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inventory-alert",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "inventory-alert"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR_SHOPIFY_STORE.myshopify.com/admin/api/2024-01/products.json?limit=50",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_ACCESS_TOKEN"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-products",
+      "name": "Fetch Shopify Products",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const products = $input.first().json.products || [];\nconst LOW_STOCK_THRESHOLD = 10;\n\nconst alerts = [];\nfor (const product of products) {\n  for (const variant of (product.variants || [])) {\n    if (variant.inventory_quantity !== null && variant.inventory_quantity <= LOW_STOCK_THRESHOLD) {\n      alerts.push({\n        json: {\n          product_id: String(product.id),\n          product_title: product.title,\n          variant_title: variant.title,\n          inventory_quantity: variant.inventory_quantity,\n          sku: variant.sku,\n          alert_level: variant.inventory_quantity === 0 ? 'out_of_stock' : 'low_stock'\n        }\n      });\n    }\n  }\n}\n\nif (alerts.length === 0) {\n  return [{ json: { message: 'All products have sufficient stock', alerts: [] } }];\n}\n\nreturn alerts;"
+      },
+      "id": "check-inventory",
+      "name": "Check Low Inventory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_SUPABASE_HOST/rest/v1/webhook_events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_type: 'inventory/alert', source: 'n8n', payload: { product_title: $json.product_title, inventory_quantity: $json.inventory_quantity, alert_level: $json.alert_level, sku: $json.sku }, status: 'processed', created_at: new Date().toISOString() }) }}",
+        "options": {}
+      },
+      "id": "log-alert",
+      "name": "Log Alert to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          { "node": "Fetch Shopify Products", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Shopify Products": {
+      "main": [
+        [
+          { "node": "Check Low Inventory", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Check Low Inventory": {
+      "main": [
+        [
+          { "node": "Log Alert to Supabase", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

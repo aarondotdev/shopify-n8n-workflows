@@ -1,0 +1,123 @@
+{
+  "name": "Shopify Order Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shopify-order-sync",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "shopify-order-sync"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_SUPABASE_HOST/rest/v1/webhook_events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_type: 'orders/create', source: 'shopify', payload: $json.body, status: 'processed' }) }}",
+        "options": {}
+      },
+      "id": "log-event",
+      "name": "Log Webhook Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_SUPABASE_HOST/rest/v1/orders",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: String($json.body.id), order_number: String($json.body.order_number), customer_name: ($json.body.customer ? $json.body.customer.first_name + ' ' + $json.body.customer.last_name : 'Guest'), customer_email: ($json.body.customer ? $json.body.customer.email : ''), total_price: Number($json.body.total_price || 0), currency: $json.body.currency || 'USD', financial_status: $json.body.financial_status, fulfillment_status: $json.body.fulfillment_status, items_count: ($json.body.line_items || []).length }) }}",
+        "options": {}
+      },
+      "id": "upsert-order",
+      "name": "Insert Order to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/botYOUR_TELEGRAM_BOT_TOKEN/sendMessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: 'YOUR_TELEGRAM_CHAT_ID', text: 'New Order Created!\\n\\nOrder: #' + $json.body.order_number + '\\nCustomer: ' + ($json.body.customer ? $json.body.customer.first_name + ' ' + $json.body.customer.last_name : 'Guest') + '\\nTotal: ' + ($json.body.currency || 'USD') + ' ' + $json.body.total_price + '\\nItems: ' + ($json.body.line_items || []).length + '\\nTime: ' + new Date().toISOString() }) }}",
+        "options": {}
+      },
+      "id": "telegram-send",
+      "name": "Send Telegram Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 600]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          { "node": "Log Webhook Event", "type": "main", "index": 0 },
+          { "node": "Insert Order to Supabase", "type": "main", "index": 0 },
+          { "node": "Send Telegram Notification", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

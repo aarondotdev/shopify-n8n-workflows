@@ -1,0 +1,187 @@
+{
+  "name": "Shopify Order Fulfillment",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-fulfillment",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "order-fulfillment"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst orderId = data.body ? data.body.order_id : data.order_id;\n\nif (!orderId) {\n  return [{ json: { success: false, message: 'No order_id provided' } }];\n}\n\nreturn [{ json: { order_id: String(orderId) } }];"
+      },
+      "id": "extract-id",
+      "name": "Extract Order ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://YOUR_SHOPIFY_STORE.myshopify.com/admin/api/2024-01/orders/{{ $json.order_id }}/fulfillment_orders.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_ACCESS_TOKEN"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-fulfillment-orders",
+      "name": "Get Fulfillment Orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst fulfillmentOrders = data.fulfillment_orders || [];\n\nconst openOrders = fulfillmentOrders.filter(fo => fo.status === 'open' || fo.status === 'in_progress');\n\nif (openOrders.length === 0) {\n  return [{ json: { success: false, message: 'No fulfillable items found. Order may already be fulfilled.' } }];\n}\n\nconst lineItemsByFulfillmentOrder = openOrders.map(fo => ({\n  fulfillment_order_id: fo.id,\n  fulfillment_order_line_items: fo.line_items.map(li => ({\n    id: li.id,\n    quantity: li.fulfillable_quantity\n  })).filter(li => li.quantity > 0)\n})).filter(fo => fo.fulfillment_order_line_items.length > 0);\n\nif (lineItemsByFulfillmentOrder.length === 0) {\n  return [{ json: { success: false, message: 'No fulfillable quantities remaining.' } }];\n}\n\nreturn [{ json: {\n  success: true,\n  fulfillment_payload: {\n    fulfillment: {\n      line_items_by_fulfillment_order: lineItemsByFulfillmentOrder,\n      notify_customer: true,\n      tracking_info: {\n        number: null,\n        url: null,\n        company: null\n      }\n    }\n  }\n} }];"
+      },
+      "id": "prepare-fulfillment",
+      "name": "Prepare Fulfillment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_SHOPIFY_STORE.myshopify.com/admin/api/2024-01/fulfillments.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "YOUR_SHOPIFY_ACCESS_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.fulfillment_payload) }}",
+        "options": {}
+      },
+      "id": "create-fulfillment",
+      "name": "Create Fulfillment in Shopify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_SUPABASE_HOST/rest/v1/webhook_events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_type: 'order/fulfillment', source: 'n8n', payload: $json, status: 'processed' }) }}",
+        "options": {}
+      },
+      "id": "log-fulfillment",
+      "name": "Log to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/botYOUR_TELEGRAM_BOT_TOKEN/sendMessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: 'YOUR_TELEGRAM_CHAT_ID', text: 'Order Fulfilled!\\n\\nFulfillment ID: ' + ($json.fulfillment ? $json.fulfillment.id : 'N/A') + '\\nStatus: ' + ($json.fulfillment ? $json.fulfillment.status : 'unknown') + '\\nTime: ' + new Date().toISOString() }) }}",
+        "options": {}
+      },
+      "id": "telegram-notify",
+      "name": "Send Telegram Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 500]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          { "node": "Extract Order ID", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Extract Order ID": {
+      "main": [
+        [
+          { "node": "Get Fulfillment Orders", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Get Fulfillment Orders": {
+      "main": [
+        [
+          { "node": "Prepare Fulfillment", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Prepare Fulfillment": {
+      "main": [
+        [
+          { "node": "Create Fulfillment in Shopify", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Create Fulfillment in Shopify": {
+      "main": [
+        [
+          { "node": "Log to Supabase", "type": "main", "index": 0 },
+          { "node": "Send Telegram Notification", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
