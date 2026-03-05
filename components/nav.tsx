@@ -37,6 +37,10 @@ export function Nav() {
               <div className="h-2 w-2 rounded-full bg-blue-500" />
               Supabase
             </Badge>
+            <Badge variant="outline" className="gap-1.5">
+              <div className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+              Realtime
+            </Badge>
           </div>
         </div>
         <nav className="mt-4 flex gap-1">

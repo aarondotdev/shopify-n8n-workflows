@@ -1,0 +1,144 @@
+{
+  "name": "Proactive Store Alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 4 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fetch unfulfilled orders from Shopify\nconst ordersRes = await this.helpers.httpRequest({\n  method: 'GET',\n  url: 'https://YOUR_SHOPIFY_STORE.myshopify.com/admin/api/2024-01/orders.json?fulfillment_status=unfulfilled&status=any&limit=50',\n  headers: { 'X-Shopify-Access-Token': 'YOUR_SHOPIFY_ACCESS_TOKEN' },\n  json: true\n});\n\n// Fetch products for inventory check\nconst productsRes = await this.helpers.httpRequest({\n  method: 'GET',\n  url: 'https://YOUR_SHOPIFY_STORE.myshopify.com/admin/api/2024-01/products.json?limit=50',\n  headers: { 'X-Shopify-Access-Token': 'YOUR_SHOPIFY_ACCESS_TOKEN' },\n  json: true\n});\n\nconst orders = ordersRes.orders || [];\nconst products = productsRes.products || [];\n\n// Check for stale unfulfilled orders (older than 24 hours)\nconst now = Date.now();\nconst staleOrders = orders.filter(o => {\n  const age = now - new Date(o.created_at).getTime();\n  return age > 24 * 60 * 60 * 1000; // > 24 hours\n});\n\n// Check for low inventory (below 5 units)\nconst lowStock = [];\nfor (const p of products) {\n  if (p.variants) {\n    for (const v of p.variants) {\n      if (v.inventory_quantity !== null && v.inventory_quantity <= 5 && v.inventory_quantity >= 0) {\n        lowStock.push({\n          title: p.title,\n          variant: v.title !== 'Default Title' ? v.title : null,\n          quantity: v.inventory_quantity\n        });\n      }\n    }\n  }\n}\n\n// Check for high order volume (more than 10 unfulfilled)\nconst highVolume = orders.length >= 10;\n\n// Build alert messages\nconst alerts = [];\n\nif (staleOrders.length > 0) {\n  const orderList = staleOrders.slice(0, 5).map(o => {\n    const customer = o.customer ? o.customer.first_name + ' ' + o.customer.last_name : 'Guest';\n    const hours = Math.round((now - new Date(o.created_at).getTime()) / (60 * 60 * 1000));\n    return `  #${o.order_number} - ${customer} ($${o.total_price}) - ${hours}h ago`;\n  }).join('\\n');\n  alerts.push(`⏰ ${staleOrders.length} order(s) unfulfilled for 24h+:\\n${orderList}`);\n}\n\nif (lowStock.length > 0) {\n  const stockList = lowStock.slice(0, 5).map(p => {\n    const name = p.variant ? `${p.title} (${p.variant})` : p.title;\n    return `  ${name}: ${p.quantity} left`;\n  }).join('\\n');\n  alerts.push(`📦 ${lowStock.length} product(s) low on stock:\\n${stockList}`);\n}\n\nif (highVolume) {\n  alerts.push(`🔥 High volume: ${orders.length} unfulfilled orders pending!`);\n}\n\nreturn [{\n  json: {\n    hasAlerts: alerts.length > 0,\n    alertCount: alerts.length,\n    message: alerts.length > 0\n      ? `🚨 Store Alert\\n\\n${alerts.join('\\n\\n')}`\n      : 'All clear — no alerts.',\n    staleOrderCount: staleOrders.length,\n    lowStockCount: lowStock.length,\n    unfulfilledCount: orders.length\n  }\n}];"
+      },
+      "id": "check-store",
+      "name": "Check Store Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-has-alerts",
+              "leftValue": "={{ $json.hasAlerts }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-alerts",
+      "name": "Has Alerts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/botYOUR_TELEGRAM_BOT_TOKEN/sendMessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"chat_id\": \"YOUR_TELEGRAM_CHAT_ID\",\n  \"text\": {{ JSON.stringify($json.message) }},\n  \"parse_mode\": \"HTML\"\n}"
+      },
+      "id": "send-telegram",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [950, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_SUPABASE_HOST/rest/v1/webhook_events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"proactive-alert\",\n  \"source\": \"n8n\",\n  \"payload\": {\n    \"alert_count\": {{ $json.alertCount }},\n    \"stale_orders\": {{ $json.staleOrderCount }},\n    \"low_stock\": {{ $json.lowStockCount }},\n    \"unfulfilled\": {{ $json.unfulfilledCount }}\n  },\n  \"status\": \"processed\"\n}"
+      },
+      "id": "log-to-supabase",
+      "name": "Log Alert to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [950, 500]
+    }
+  ],
+  "connections": {
+    "Every 4 Hours": {
+      "main": [
+        [
+          { "node": "Check Store Health", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Check Store Health": {
+      "main": [
+        [
+          { "node": "Has Alerts?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Has Alerts?": {
+      "main": [
+        [
+          { "node": "Send Telegram Alert", "type": "main", "index": 0 },
+          { "node": "Log Alert to Supabase", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
